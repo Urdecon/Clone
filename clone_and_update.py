@@ -23,6 +23,16 @@ PG_COPY_DATABASE = os.getenv("PG_COPY_DATABASE")
 NEW_COMPANY_ID = os.getenv("NEW_COMPANY_ID")
 NEW_COMPANY_NAME = os.getenv("NEW_COMPANY_NAME")
 
+# Columnas a multiplicar
+COLUMNS_TO_SCALE = [
+    "coste_bc_a_origen",
+    "coste_pendiente",
+    "coste_qwark",
+    "certificacion_a_origen",
+    "certificacion_pendiente",
+    "resto_produccion"
+]
+
 # Tablas a excluir por campo
 EXCLUDE_COMPANY_ID = {"qwark_coste_docs"}
 EXCLUDE_COMPANY_NAME = {"seguimiento_produccion", "resource_ledger_entries", "facturas"}
@@ -96,30 +106,50 @@ def update_fields():
                 try:
                     cur.execute("SAVEPOINT before_update")
 
-                    # Añadir columnas nuevas si no existen
-                    if table not in EXCLUDE_COMPANY_ID:
-                        cur.execute(sql.SQL("""
-                            ALTER TABLE {}.{} ADD COLUMN IF NOT EXISTS company_id_2 TEXT;
-                        """).format(sql.Identifier(schema), sql.Identifier(table)))
-                        cur.execute(sql.SQL("""
-                            UPDATE {}.{} SET company_id_2 = %s;
-                        """).format(sql.Identifier(schema), sql.Identifier(table)), [NEW_COMPANY_ID])
-                        logging.info("Añadida y actualizada company_id_2 en %s.%s", schema, table)
+                    # Añadir columnas nuevas
+                    cur.execute(
+                        sql.SQL("""
+                            ALTER TABLE {}.{} 
+                            ADD COLUMN IF NOT EXISTS company_id_2 TEXT,
+                            ADD COLUMN IF NOT EXISTS empresa_2 TEXT;
+                        """).format(sql.Identifier(schema), sql.Identifier(table))
+                    )
 
-                    if table not in EXCLUDE_COMPANY_NAME:
-                        cur.execute(sql.SQL("""
-                            ALTER TABLE {}.{} ADD COLUMN IF NOT EXISTS empresa_2 TEXT;
-                        """).format(sql.Identifier(schema), sql.Identifier(table)))
-                        cur.execute(sql.SQL("""
-                            UPDATE {}.{} SET empresa_2 = %s;
-                        """).format(sql.Identifier(schema), sql.Identifier(table)), [NEW_COMPANY_NAME])
-                        logging.info("Añadida y actualizada empresa_2 en %s.%s", schema, table)
+                    # Rellenar columnas nuevas
+                    cur.execute(
+                        sql.SQL("""
+                            UPDATE {}.{} SET
+                                company_id_2 = %s,
+                                empresa_2 = %s
+                        """).format(sql.Identifier(schema), sql.Identifier(table)),
+                        [NEW_COMPANY_ID, NEW_COMPANY_NAME]
+                    )
+
+                    logging.info("Añadidas y actualizadas columnas company_id_2 y empresa_2 en %s.%s", schema, table)
 
                     cur.execute("RELEASE SAVEPOINT before_update")
 
                 except Exception as e:
                     cur.execute("ROLLBACK TO SAVEPOINT before_update")
                     logging.warning("Error actualizando %s.%s: %s", schema, table, e)
+
+            # Procesar porcentajes dinámicos desde .env (coincidencia exacta)
+            for key, val in os.environ.items():
+                if key.startswith("UTE_"):
+                    empresa_nombre = key[4:].replace("_", " ").strip()
+                    try:
+                        pct = float(val)
+                        assignments = ", ".join([f"{col} = {col} * %s" for col in COLUMNS_TO_SCALE])
+                        query = f"""
+                            UPDATE snapshot.resumen_seguimiento
+                            SET {assignments}
+                            WHERE company_name = %s
+                        """
+                        cur.execute(query, [pct] * len(COLUMNS_TO_SCALE) + [empresa_nombre])
+                        logging.info("Empresa '%s' actualizada con %%s=%.2f", empresa_nombre, pct)
+                        logging.info("Filas afectadas: %d", cur.rowcount)
+                    except Exception as e:
+                        logging.warning("Error aplicando porcentaje para %s: %s", empresa_nombre, e)
 
 
 if __name__ == "__main__":
