@@ -133,7 +133,7 @@ def update_fields():
                     cur.execute("ROLLBACK TO SAVEPOINT before_update")
                     logging.warning("Error actualizando %s.%s: %s", schema, table, e)
 
-            # Procesar porcentajes dinámicos desde .env (coincidencia exacta)
+            # Procesar porcentajes dinámicos desde .env (coincidencia exacta por empresa)
             for key, val in os.environ.items():
                 if key.startswith("UTE_"):
                     empresa_nombre = key[4:].replace("_", " ").strip()
@@ -150,6 +150,24 @@ def update_fields():
                         logging.info("Filas afectadas: %d", cur.rowcount)
                     except Exception as e:
                         logging.warning("Error aplicando porcentaje para %s: %s", empresa_nombre, e)
+
+            # Procesar porcentajes por project_no exacto
+            for key, val in os.environ.items():
+                if key.startswith("PROY_"):
+                    project_no = key[5:].strip()
+                    try:
+                        pct = float(val)
+                        assignments = ", ".join([f"{col} = {col} * %s" for col in COLUMNS_TO_SCALE])
+                        query = f"""
+                            UPDATE snapshot.resumen_seguimiento
+                            SET {assignments}
+                            WHERE project_no = %s
+                        """
+                        cur.execute(query, [pct] * len(COLUMNS_TO_SCALE) + [project_no])
+                        logging.info("Project_no '%s' actualizado con %%s=%.2f", project_no, pct)
+                        logging.info("Filas afectadas: %d", cur.rowcount)
+                    except Exception as e:
+                        logging.warning("Error aplicando porcentaje para %s: %s", project_no, e)
 
 
 if __name__ == "__main__":
